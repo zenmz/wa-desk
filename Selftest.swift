@@ -101,6 +101,13 @@ func selftest() -> Int32 {
     let baks = ((try? FileManager.default.contentsOfDirectory(atPath: tmp.appendingPathComponent("wa-desk/acc").path)) ?? [])
         .filter { $0.hasPrefix("tags.json.bak-") }
     check(s3.tags == TagData() && baks.count == 1, "store korup → .bak + kosong")
+    // Ukuran folder (Bersihkan Cache)
+    let sizeDir = tmp.appendingPathComponent("size/a/b")
+    try? FileManager.default.createDirectory(at: sizeDir, withIntermediateDirectories: true)
+    try? Data(count: 100_000).write(to: sizeDir.appendingPathComponent("x"))
+    try? Data(count: 50_000).write(to: tmp.appendingPathComponent("size/y"))
+    check(directorySize(tmp.appendingPathComponent("size")) >= 150_000, "directorySize rekursif")
+    check(directorySize(tmp.appendingPathComponent("tidak-ada")) == 0, "directorySize folder tidak ada")
     try? FileManager.default.removeItem(at: tmp)
 
     // Skrip inject harus valid dan mendefinisikan API, juga tanpa DOM (JSContext murni).
@@ -140,7 +147,8 @@ func selftest() -> Int32 {
     let noArg: [(String, PanelAction)] = [("newAccount", .newAccount), ("removeAccount", .removeAccount), ("toggleBlur", .toggleBlur),
         ("toggleBanner", .toggleBanner), ("bookmark", .bookmark), ("showBookmarks", .showBookmarks), ("newTag", .newTag),
         ("muteOff", .muteOff), ("toggleDND", .toggleDND), ("editDND", .editDND), ("toggleOnTop", .toggleOnTop),
-        ("reloadCSS", .reloadCSS), ("debug", .debug), ("testSound", .testSound)]
+        ("reloadCSS", .reloadCSS), ("debug", .debug), ("testSound", .testSound), ("toggleMemory", .toggleMemory),
+        ("clearCache", .clearCache)]
     for (name, expected) in noArg { check(panelAction(from: ["action": name]) == expected, "panelAction \(name)") }
     check(panelAction(from: ["action": "renameAccount", "id": uid]) == .renameAccount(uid), "panelAction rename")
     check(panelAction(from: ["action": "setSound", "value": "none"]) == .setSound("none"), "panelAction setSound")
@@ -153,6 +161,15 @@ func selftest() -> Int32 {
     check(notificationSoundName(setting: "custom", customFile: nil) == "default", "sound custom tanpa file → default")
     check(blockPageAudio(silenced: false, setting: "web") == false && blockPageAudio(silenced: true, setting: "web") == true
           && blockPageAudio(silenced: false, setting: "system") == true, "blockPageAudio")
+    // Hemat RAM
+    let idle = memoryIdleSeconds, cool = memoryCooldownSeconds
+    check(shouldReclaimMemory(footprintMB: 1100, thresholdMB: 1024, unseenFor: idle, loadedFor: cool, busy: false), "reclaim semua syarat")
+    check(!shouldReclaimMemory(footprintMB: nil, thresholdMB: 1024, unseenFor: idle, loadedFor: cool, busy: false), "reclaim footprint tak diketahui")
+    check(!shouldReclaimMemory(footprintMB: 1023, thresholdMB: 1024, unseenFor: idle, loadedFor: cool, busy: false), "reclaim di bawah ambang")
+    check(!shouldReclaimMemory(footprintMB: 1100, thresholdMB: 1024, unseenFor: idle - 1, loadedFor: cool, busy: false), "reclaim baru dilihat")
+    check(!shouldReclaimMemory(footprintMB: 1100, thresholdMB: 1024, unseenFor: idle, loadedFor: cool - 1, busy: false), "reclaim cooldown")
+    check(!shouldReclaimMemory(footprintMB: 1100, thresholdMB: 1024, unseenFor: idle, loadedFor: cool, busy: true), "reclaim saat call/memuat")
+    check(!shouldReclaimMemory(footprintMB: 1100, thresholdMB: 0, unseenFor: idle, loadedFor: cool, busy: false), "reclaim ambang 0")
     if failed.isEmpty { print("selftest OK"); return 0 }
     for f in failed { FileHandle.standardError.write(Data("FAIL: \(f)\n".utf8)) }
     return 1

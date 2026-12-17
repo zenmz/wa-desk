@@ -59,6 +59,16 @@ enum TweakSettings {
         get { let v = d.string(forKey: "notifySound") ?? "system"; return notifySoundOptions.contains(v) ? v : "system" }
         set { d.set(newValue, forKey: "notifySound") }
     }
+    /// Hemat RAM: mulai ulang proses WebContent akun yang idle bila footprint-nya melewati memoryReloadMB. Default aktif.
+    static var memoryReload: Bool {
+        get { d.object(forKey: "memoryReload") as? Bool ?? true }
+        set { d.set(newValue, forKey: "memoryReload") }
+    }
+    /// Ambang Hemat RAM dalam MB; ubah lewat `defaults write dev.zen.wa memoryReloadMB -int 800`. Kosong/≤0 → 1024.
+    static var memoryReloadMB: Int {
+        let v = d.integer(forKey: "memoryReloadMB")
+        return v > 0 ? v : 1024
+    }
 }
 
 let notifySoundOptions = ["system", "web", "none", "custom"]
@@ -178,7 +188,7 @@ private let tweaksScriptBody = #"""
   const root = typeof window !== "undefined" ? window : globalThis;
   if (root.__wadesk) return;
   const hasDOM = typeof document !== "undefined";
-  const W = { hovered: null, tags: {}, filter: "", toastTimer: 0, lastChat: null, bannerUnsafe: false, silence: false };
+  const W = { hovered: null, tags: {}, hasTags: false, filter: "", toastTimer: 0, lastChat: null, bannerUnsafe: false, silence: false };
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
   const html = () => document.documentElement;
@@ -204,6 +214,8 @@ private let tweaksScriptBody = #"""
     el.textContent = css;
   }
   function rowTitle(row) { const s = row.querySelector("span[title]"); return s ? s.getAttribute("title") : null; }
+  // Baris hanya perlu ditandai kalau ada yang memakainya: blur, tag, atau filter.
+  function rowsNeeded() { return W.hasTags || !!W.filter || html().dataset.wadeskBlur === "1"; }
 
   function applyTags() {
     for (const row of rows()) {
@@ -235,24 +247,37 @@ private let tweaksScriptBody = #"""
       top = p;
     }
     // Pengaman terakhir: jangan pernah menyembunyikan yang bukan kartu kecil.
-    if ((top.textContent || "").length > MAX_BANNER_TEXT || top.querySelector(BIG)) return;
-    if (top.dataset.wadeskBanner !== "1") top.dataset.wadeskBanner = "1";
+    if ((top.textContent || "").length > MAX_BANNER_TEXT || top.querySelector(BIG)) return false;
+    if (top.dataset.wadeskBanner === "1") return false;
+    top.dataset.wadeskBanner = "1";
+    return true;
   }
   // Banner dalam-app ("Get WhatsApp for Mac") tidak memakai tombol ber-testid; cari dari teksnya.
   // Hanya daun teks di luar #main dan di luar baris chat: pesan/preview yang menyebut "WhatsApp for Mac" tidak boleh ikut.
+  // Subtree pesan/daftar chat disaring selector native (:not(X *)), jadi ribuan node pesan tidak ikut dites regex.
+  const LEAF_TAGS = ["span", "div", "h1", "h2", "h3", "p", "a", "button"];
+  const OUTSIDE = ':not(#main *):not(#pane-side *):not([role="listitem"] *)';
+  const LEAVES = LEAF_TAGS.map(t => t + OUTSIDE).join(", ");
+  const LEAVES_UNMARKED = LEAF_TAGS.map(t => t + OUTSIDE + ':not([data-wadesk-banner="1"] *)').join(", ");
   function bannerTextLeaves(includeMarked) {
     const scope = $('#app') || document;
     const skip = includeMarked ? '#main, #pane-side, [role="listitem"]' : '#main, #pane-side, [role="listitem"], [data-wadesk-banner="1"]';
-    return $$('span, div, h1, h2, h3, p, a, button', scope).filter(e =>
+    return $$(includeMarked ? LEAVES : LEAVES_UNMARKED, scope).filter(e =>
       e.children.length === 0 && BANNER_TEXT.test(e.textContent || "") && !e.closest(skip));
   }
   function markBanner() {
-    if (W.bannerUnsafe) return;
-    for (const btn of $$(BANNER_BTN)) markFrom(btn);
-    for (const leaf of bannerTextLeaves()) markFrom(leaf);
-    // Jaring pengaman: kalau setelah disembunyikan halaman jadi kosong, batalkan semua dan matikan deteksi sampai muat ulang.
-    if (html().dataset.wadeskHideBanner === "1" && $$('[data-wadesk-banner="1"]').length &&
-        (document.body.innerText || "").trim().length < 20) {
+    // Tidak disembunyikan → tidak perlu memindai; setHideBanner(true) memanggil markBanner lagi.
+    if (W.bannerUnsafe || html().dataset.wadeskHideBanner !== "1") return;
+    // Kartu bertanda bisa dipakai ulang React untuk isi lain: lepas tandanya kalau tidak lagi kecil.
+    for (const e of $$('[data-wadesk-banner="1"]')) {
+      if (e.querySelector(BIG) || (e.textContent || "").length > MAX_BANNER_TEXT) delete e.dataset.wadeskBanner;
+    }
+    let marked = false;
+    for (const btn of $$(BANNER_BTN)) if (!btn.closest('[data-wadesk-banner="1"]')) marked = markFrom(btn) || marked;
+    for (const leaf of bannerTextLeaves()) marked = markFrom(leaf) || marked;
+    // Jaring pengaman: kalau setelah menandai halaman jadi kosong, batalkan semua dan matikan deteksi sampai muat ulang.
+    // Hanya setelah tanda baru: innerText seluruh halaman memaksa layout dan membangun string besar.
+    if (marked && (document.body.innerText || "").trim().length < 20) {
       for (const e of $$('[data-wadesk-banner="1"]')) delete e.dataset.wadeskBanner;
       W.bannerUnsafe = true;
       console.warn("wadesk: sembunyikan banner dibatalkan, halaman jadi kosong");
@@ -411,9 +436,9 @@ private let tweaksScriptBody = #"""
     toast: safe(toast, undefined),
     debug: safe(debug, null),
     dump: safe(dump, ""),
-    setTags: safe(map => { W.tags = map || {}; applyTags(); }, undefined),
+    setTags: safe(map => { W.tags = map || {}; W.hasTags = Object.keys(W.tags).length > 0; applyTags(); }, undefined),
     setFilter: safe(color => { W.filter = color || ""; html().dataset.wadeskFilter = W.filter; applyTags(); }, undefined),
-    setBlur: safe(on => { html().dataset.wadeskBlur = on ? "1" : ""; }, undefined),
+    setBlur: safe(on => { html().dataset.wadeskBlur = on ? "1" : ""; if (on) applyTags(); }, undefined),
     setHideBanner: safe(on => { html().dataset.wadeskHideBanner = on ? "1" : ""; markBanner(); }, undefined),
     setCustomCSS: safe(css => { ensureStyle("wadesk-custom", css || ""); }, undefined),
     setSilence: safe(setSilence, undefined),
@@ -426,22 +451,30 @@ private let tweaksScriptBody = #"""
     const m = e.target && e.target.closest && e.target.closest('#main div[data-id]');
     if (m) W.hovered = m;
   }, true);
-  let pending = false;
-  new MutationObserver(() => {
+  // Satu pass setelah DOM tenang 250 ms. Saat halaman tersembunyi (window ditutup, akun lain tampil) pass ditunda
+  // sampai terlihat lagi: WhatsApp terus mengubah DOM saat pesan masuk, padahal tidak ada yang melihat.
+  let pending = false, dirty = false;
+  function pass() {
+    pending = false;
+    // Node pesan yang sudah dibuang React jangan ditahan (subtree-nya ikut tertahan di memori).
+    if (W.hovered && !W.hovered.isConnected) W.hovered = null;
+    try { markBanner(); if (rowsNeeded()) applyTags(); } catch (e) { console.warn("wadesk", e); }
+    const cc = currentChat(); const t = cc ? cc.title : "";
+    if (t !== W.lastChat) {
+      W.lastChat = t;
+      try { window.webkit.messageHandlers.wadesk.postMessage({ chat: t }); } catch (e) {}
+    }
+  }
+  function schedule() {
+    if (document.hidden) { dirty = true; return; }
     if (pending) return;
     pending = true;
-    setTimeout(() => {
-      pending = false;
-      try { markBanner(); applyTags(); } catch (e) { console.warn("wadesk", e); }
-      const cc = currentChat(); const t = cc ? cc.title : "";
-      if (t !== W.lastChat) {
-        W.lastChat = t;
-        try { window.webkit.messageHandlers.wadesk.postMessage({ chat: t }); } catch (e) {}
-      }
-    }, 250);
-  }).observe(document.documentElement, { childList: true, subtree: true });
+    setTimeout(pass, 250);
+  }
+  new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && dirty) { dirty = false; schedule(); } });
   markBanner();
-  applyTags();
+  if (rowsNeeded()) applyTags();
 })();
 """#
 

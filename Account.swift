@@ -19,6 +19,10 @@ final class Account: NSObject {
     private(set) var openChatTitle: String?
     /// Judul halaman WhatsApp ("(3) WhatsApp"); kosong sebelum dimuat.
     private(set) var pageTitle = ""
+    /// Terakhir akun ini tampil di layar sementara user aktif; dasar "idle" Hemat RAM.
+    private var lastSeen = Date()
+    /// Halaman terakhir dimuat (atau dimulai ulang oleh Hemat RAM); lihat memoryCooldownSeconds.
+    private var loadedAt = Date()
 
     private var delegate: AppDelegate? { NSApp.delegate as? AppDelegate }
 
@@ -99,6 +103,48 @@ final class Account: NSObject {
 
     func pushTags() { tweak("setTags", ["map": tagColors(store.tags)]) }
 
+    /// Folder data WebKit akun ini (~/Library/WebKit/<bundle id>/WebsiteDataStore/<uuid>); tata letak milik WebKit,
+    /// hanya dipakai untuk mengukur ukuran sebelum/sesudah Bersihkan Cache.
+    var dataStoreDirectory: URL {
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("WebKit").appendingPathComponent(Bundle.main.bundleIdentifier ?? "dev.zen.wa")
+            .appendingPathComponent("WebsiteDataStore").appendingPathComponent(id.lowercased())
+    }
+
+    // MARK: Hemat RAM
+
+    /// Footprint fisik proses WebContent akun ini dalam MB (kolom "Memory" Activity Monitor). nil kalau prosesnya
+    /// belum jalan atau SPI `_webProcessIdentifier` tidak ada lagi di WebKit; Hemat RAM lalu diam.
+    var webContentFootprintMB: Int? {
+        guard webView.responds(to: NSSelectorFromString("_webProcessIdentifier")),
+              let pid = (webView.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value, pid > 0 else { return nil }
+        var info = rusage_info_v4()
+        let rc = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+        }
+        return rc == 0 ? Int(info.ri_phys_footprint / 1_048_576) : nil
+    }
+
+    /// Dipanggil AppDelegate tiap 30 detik. Mencatat kapan akun terakhir dilihat; kalau Hemat RAM aktif dan
+    /// shouldReclaimMemory setuju, proses WebContent dimatikan supaya seluruh memorinya kembali ke sistem.
+    /// webViewWebContentProcessDidTerminate lalu memuat WhatsApp di proses baru.
+    func reclaimMemoryIfIdle(now: Date = Date()) {
+        let onScreen = !NSApp.isHidden && !webView.isHidden && webView.window?.occlusionState.contains(.visible) == true
+        // Window terlihat tapi user meninggalkan Mac juga dihitung idle.
+        let userActive = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 60
+        if onScreen && userActive { lastSeen = now }
+        guard TweakSettings.memoryReload else { return }
+        let busy = webView.isLoading || webView.cameraCaptureState != .none || webView.microphoneCaptureState != .none
+        let mb = webContentFootprintMB
+        guard shouldReclaimMemory(footprintMB: mb, thresholdMB: TweakSettings.memoryReloadMB,
+                                  unseenFor: now.timeIntervalSince(lastSeen), loadedFor: now.timeIntervalSince(loadedAt),
+                                  busy: busy) else { return }
+        FileHandle.standardError.write(Data("hemat RAM: \(name) WebContent \(mb ?? 0) MB ≥ \(TweakSettings.memoryReloadMB) MB, proses dimulai ulang\n".utf8))
+        loadedAt = now
+        let kill = NSSelectorFromString("_killWebContentProcessAndResetState")
+        if webView.responds(to: kill) { webView.perform(kill) } else { webView.load(URLRequest(url: waHome)) }
+    }
+
     /// Panel bookmark akun ini. Dipakai AppDelegate.current supaya aksi menu mengenai akun yang benar saat panel key.
     func owns(_ w: NSWindow?) -> Bool { w != nil && w === bookmarksPanel }
 
@@ -133,7 +179,10 @@ final class Account: NSObject {
 // MARK: - Navigasi, download, media
 
 extension Account: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { applyTweaks() }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loadedAt = Date()
+        applyTweaks()
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

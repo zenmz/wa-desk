@@ -15,8 +15,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
         GlobalHotkey.register { [weak self] in self?.toggleVisibility() }
-        // Senyap berbasis waktu (jadwal, kedaluwarsa): periksa tiap 30 detik.
-        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.pushSilence() }
+        // Tiap 30 detik: senyap berbasis waktu (jadwal, kedaluwarsa) dan Hemat RAM.
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.pushSilence()
+            self?.accounts.forEach { $0.reclaimMemoryIfIdle() }
+        }
         // WKWebView menelan ⌃Tab/⌃⇧Tab sebelum sampai ke menu; tangkap lebih dulu di tingkat app.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -121,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             "filter": account.tagFilter,
             "sound": TweakSettings.notifySound,
             "customSound": customSoundFileName() ?? "",
+            "memory": ["on": TweakSettings.memoryReload, "mb": account.webContentFootprintMB ?? 0, "limit": TweakSettings.memoryReloadMB],
         ]
     }
 
@@ -156,6 +160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case .toggleOnTop: toggleAlwaysOnTop()
         case .reloadCSS: reloadCustomCSS()
         case .debug: debugSelectors()
+        case .toggleMemory: toggleMemoryReload()
+        case .clearCache: clearCache()
         }
         pushPanelState()
     }
@@ -318,6 +324,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let soundHolder = NSMenuItem(title: "Suara Notifikasi", action: nil, keyEquivalent: "")
         soundHolder.submenu = soundMenu
         menu.addItem(soundHolder)
+        let mb = acc?.webContentFootprintMB.map { " (sekarang \($0) MB)" } ?? ""
+        menu.addItem(item("Hemat RAM saat Idle\(mb)", #selector(toggleMemoryReload), on: TweakSettings.memoryReload))
+        menu.addItem(item("Bersihkan Cache…", #selector(clearCache)))
         menu.addItem(item("Muat Ulang CSS Kustom", #selector(reloadCustomCSS)))
         menu.addItem(item("Debug Selector", #selector(debugSelectors)))
     }
@@ -360,6 +369,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         TweakSettings.hideBanner.toggle()
         broadcast("setHideBanner", ["on": TweakSettings.hideBanner])
         pushPanelState()
+    }
+
+    @objc func toggleMemoryReload() {
+        TweakSettings.memoryReload.toggle()
+        current?.tweak("toast", ["msg": TweakSettings.memoryReload
+            ? "Hemat RAM aktif: dimulai ulang saat idle ≥ \(TweakSettings.memoryReloadMB) MB" : "Hemat RAM mati"])
+        pushPanelState()
+    }
+
+    /// Cache yang aman dihapus: CacheStorage, skrip/registrasi Service Worker, cache HTTP. Sesi login dan riwayat
+    /// chat WhatsApp Web ada di IndexedDB, LocalStorage, dan cookie: tidak termasuk.
+    private static let cacheDataTypes: Set<String> = [
+        WKWebsiteDataTypeFetchCache, WKWebsiteDataTypeServiceWorkerRegistrations,
+        WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
+    ]
+
+    /// Konfirmasi → ukur folder data → hapus cache semua akun → ukur lagi → toast hasil → muat ulang WhatsApp
+    /// supaya Service Worker-nya terdaftar ulang dengan bersih.
+    @objc func clearCache() {
+        let alert = NSAlert()
+        alert.messageText = "Bersihkan cache WhatsApp Web?"
+        alert.informativeText = "Menghapus CacheStorage, skrip Service Worker, dan cache HTTP semua akun, lalu memuat ulang WhatsApp. "
+            + "Sesi login dan riwayat chat (IndexedDB, LocalStorage, cookie) tidak disentuh. WhatsApp mengunduh ulang file aplikasinya saat dimuat."
+        alert.addButton(withTitle: "Bersihkan")
+        alert.addButton(withTitle: "Batal")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let targets = accounts
+        let dirs = targets.map(\.dataStoreDirectory)
+        let measure = { dirs.reduce(Int64(0)) { $0 + directorySize($1) } }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let before = measure()
+            DispatchQueue.main.async {
+                let group = DispatchGroup()
+                for a in targets {
+                    group.enter()
+                    a.webView.configuration.websiteDataStore.removeData(ofTypes: Self.cacheDataTypes, modifiedSince: .distantPast) { group.leave() }
+                }
+                group.notify(queue: .global(qos: .userInitiated)) {
+                    let after = measure()
+                    DispatchQueue.main.async {
+                        let f = ByteCountFormatter()
+                        f.countStyle = .file
+                        let msg = "Cache dibersihkan: \(f.string(fromByteCount: before)) → \(f.string(fromByteCount: after)), memuat ulang…"
+                        FileHandle.standardError.write(Data("\(msg)\n".utf8))
+                        self.current?.tweak("toast", ["msg": msg])
+                        // Beri waktu toast terbaca sebelum halaman dimuat ulang.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            for a in targets { a.webView.load(URLRequest(url: waHome)) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @objc func reloadCustomCSS() {

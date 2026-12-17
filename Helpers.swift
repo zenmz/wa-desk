@@ -102,11 +102,37 @@ func notificationSoundName(setting: String, customFile: String?) -> String? {
 /// Suara halaman WhatsApp diblokir kalau sedang senyap atau suara banner bukan "web".
 func blockPageAudio(silenced: Bool, setting: String) -> Bool { silenced || setting != "web" }
 
+// MARK: Hemat RAM
+
+/// Akun harus tidak terlihat (atau user tidak menyentuh Mac) selama ini sebelum WebContent-nya boleh dimulai ulang.
+let memoryIdleSeconds: TimeInterval = 10 * 60
+/// Jarak minimum dari muatan halaman terakhir: WhatsApp Web yang memang sebesar ambang tidak dimuat ulang terus-menerus.
+let memoryCooldownSeconds: TimeInterval = 60 * 60
+
+/// Hemat RAM: mulai ulang proses WebContent hanya kalau footprint-nya diketahui dan ≥ ambang, akun sudah idle
+/// ≥ memoryIdleSeconds, halaman dimuat ≥ memoryCooldownSeconds lalu, dan tidak sedang memuat atau call (busy).
+func shouldReclaimMemory(footprintMB: Int?, thresholdMB: Int, unseenFor: TimeInterval, loadedFor: TimeInterval, busy: Bool) -> Bool {
+    guard let mb = footprintMB, thresholdMB > 0, !busy else { return false }
+    return mb >= thresholdMB && unseenFor >= memoryIdleSeconds && loadedFor >= memoryCooldownSeconds
+}
+
+/// Total ukuran file (alokasi disk) di bawah `url`, rekursif. Folder tidak ada → 0.
+func directorySize(_ url: URL) -> Int64 {
+    let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey]
+    guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys) else { return 0 }
+    var total: Int64 = 0
+    for case let file as URL in e {
+        guard let v = try? file.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
+        total += Int64(v.totalFileAllocatedSize ?? 0)
+    }
+    return total
+}
+
 /// Aksi dari panel di halaman. Hanya daftar ini yang diterima; argumen divalidasi di panelAction(from:).
 enum PanelAction: Equatable {
     case open, switchAccount(String), newAccount, renameAccount(String), removeAccount
     case toggleBlur, toggleBanner, bookmark, showBookmarks, toggleTag(String), newTag, setFilter(String)
-    case mute(Int), muteOff, toggleDND, editDND, toggleOnTop, reloadCSS, debug
+    case mute(Int), muteOff, toggleDND, editDND, toggleOnTop, reloadCSS, debug, toggleMemory, clearCache
     case setSound(String), testSound
 }
 
@@ -141,6 +167,8 @@ func panelAction(from d: [String: Any]) -> PanelAction? {
     case "toggleOnTop": return .toggleOnTop
     case "reloadCSS": return .reloadCSS
     case "debug": return .debug
+    case "toggleMemory": return .toggleMemory
+    case "clearCache": return .clearCache
     case "setSound":
         guard let v = d["value"] as? String, notifySoundOptions.contains(v) else { return nil }
         return .setSound(v)

@@ -27,11 +27,15 @@ dengan Safari) dan menambah fitur native yang tidak ada di WhatsApp Web.
 | | WA Desk | WhatsApp Desktop resmi |
 |---|---|---|
 | Ukuran app | **1,3 MB** | ratusan MB (Electron) |
-| RAM, 1 akun login | **~90 MB** (app + helper WebKit, RSS saat baru dibuka) | belum diukur di mesin ini |
-| Data lokal | 204 MB (cache WebKit, 1 akun) | 570 MB sisa container di mesin ini |
+| RAM app native | **~48 MB** (proses `wa-desk`) | belum diukur di mesin ini |
+| RAM WhatsApp Web (WebKit) | ~100 MB GPU + ~50 MB Networking + WebContent yang **tumbuh**: 1,2 GB setelah 4 jam, puncak 1,6 GB | belum diukur di mesin ini |
+| Data lokal | 2,2 GB setelah 2,5 bulan (IndexedDB 0,9 GB, CacheStorage 0,85 GB, skrip Service Worker 0,45 GB) | 570 MB sisa container di mesin ini |
 | Dependency | 0 | Electron + Chromium |
 
-Angka diukur 2026-10-01 di macOS 26 pada 1 akun; RAM WebKit bertambah seiring banyaknya chat/media yang dibuka.
+Angka `footprint` (kolom "Memory" Activity Monitor), diukur 2026-12-17 di 1 akun setelah app jalan 32 jam.
+Hampir seluruh RAM dipakai WhatsApp Web sendiri (aplikasi JS milik Meta) di proses WebContent, bukan kode WA Desk,
+dan terus bertambah selama sesi. **Hemat RAM** (aktif default) memulai ulang proses itu saat idle supaya tidak menumpuk;
+footprint WebContent akun yang tampil terlihat di panel WA Desk dan di menu Tweaks.
 
 ## Fitur
 
@@ -47,6 +51,8 @@ Angka diukur 2026-10-01 di macOS 26 pada 1 akun; RAM WebKit bertambah seiring ba
 - **Bookmark pesan** tanpa batas (pengganti pin yang dibatasi server WhatsApp), panel native, lompat ke pesan.
 - **Tag chat** dengan titik warna dan filter, lokal di Mac.
 - **Senyap**: senyap sekarang (30 menit, 1 jam, 2 jam, sampai dimatikan) dan jadwal senyap dengan editor jam.
+- **Hemat RAM**: proses WhatsApp Web yang membengkak dimulai ulang otomatis saat kamu tidak sedang melihatnya.
+- **Bersihkan Cache**: buang cache WhatsApp Web yang menumpuk di disk (bisa lebih dari 1 GB) tanpa logout.
 - Sembunyikan banner "Download WhatsApp for Mac", hotkey global tampil/sembunyi, selalu di atas, CSS kustom.
 
 ## Instalasi
@@ -108,8 +114,15 @@ git clone https://github.com/zenmz/wa-desk.git && cd wa-desk
 | Jadwal Senyap | Tweaks → Senyap → Atur Jadwal… | jam Mulai/Selesai, boleh lewat tengah malam; judul menu "Senyap ●" saat aktif |
 | Suara Notifikasi | Tweaks → Suara Notifikasi, atau chip di panel | **Sistem** (default): suara WhatsApp Web diblokir, banner pakai suara macOS; **WhatsApp Web**; **Tanpa Suara**; **Kustom**: taruh `~/Library/Sounds/wa-desk.aiff` (atau .caf/.wav, ≤30 detik). "Tes Suara" mengirim notifikasi uji |
 | Selalu di Atas | ⌥⌘T | untuk window utama |
+| Hemat RAM saat Idle | Tweaks → centang | aktif secara default; lihat di bawah |
+| Bersihkan Cache | Tweaks → Bersihkan Cache…, atau di panel | hapus CacheStorage, skrip Service Worker, dan cache HTTP semua akun, lalu muat ulang; toast menampilkan ukuran folder data sebelum → sesudah. Sesi login dan riwayat chat (IndexedDB, LocalStorage, cookie) tidak disentuh |
 | CSS kustom | `~/.config/wa-desk/custom.css` lalu Tweaks → Muat Ulang CSS Kustom | ubah tampilan WhatsApp Web sesuka hati |
 | Debug Selector | Tweaks → Debug Selector | toast jumlah elemen yang dikenali + tulis `debug-dom.txt` (lihat Troubleshooting) |
+
+**Hemat RAM** memeriksa tiap 30 detik. Proses WebContent sebuah akun dimatikan lalu WhatsApp dimuat ulang di proses baru
+(memori lama kembali utuh ke sistem) hanya kalau semua ini terpenuhi: footprint-nya ≥ 1024 MB, akun itu tidak tampil di layar
+(atau kamu tidak menyentuh keyboard/mouse) selama ≥ 10 menit, halaman terakhir dimuat ≥ 1 jam lalu, dan tidak sedang
+memuat atau call. Ubah ambang dengan `defaults write dev.zen.wa memoryReloadMB -int 800` (berlaku tanpa restart).
 
 Senyap menahan banner notifikasi dan memblokir suara notifikasi yang diputar WhatsApp Web di dalam halaman
 (voice note/video yang kamu klik tetap bersuara); badge Dock tetap berjalan. Senyap sementara tersimpan dan
@@ -135,6 +148,9 @@ tetap berlaku setelah app di-restart.
   pengganti lokal.
 - Tag dicocokkan dengan nama chat: mengganti nama kontak melepas tagnya.
 - Screen share saat call tidak tersedia (`getDisplayMedia` tidak ada di WKWebView).
+- Hemat RAM memuat ulang WhatsApp Web selama beberapa detik. Pesan yang masuk dalam jeda itu tetap tersinkron dan badge
+  ikut, tapi banner notifikasinya bisa tidak muncul. Footprint dibaca lewat SPI WebKit `_webProcessIdentifier`; kalau
+  versi macOS mendatang menghapusnya, Hemat RAM berhenti diam-diam (tidak pernah memuat ulang).
 - Hotkey ⌥⌘W menimpa shortcut "Close All" app lain selama WA Desk berjalan; ganti konstanta di
   `GlobalHotkey` (`Tweaks.swift`) kalau mengganggu.
 - WhatsApp Web bisa mengubah struktur halamannya sewaktu-waktu. Fitur inti tidak terpengaruh; Tweaks
@@ -160,7 +176,7 @@ main.swift           entry
 Helpers.swift        fungsi murni (semua dites --selftest)
 Selftest.swift       selftest: helper, store JSON, sintaks + API skrip inject (JavaScriptCore)
 Accounts.swift       daftar akun di UserDefaults
-Account.swift        satu akun: WKWebView + store + state, navigasi, download, notifikasi, jembatan tweak()
+Account.swift        satu akun: WKWebView + store + state, navigasi, download, notifikasi, jembatan tweak(), Hemat RAM
 MainWindow.swift     satu window untuk semua akun (webView ditumpuk, satu tampil)
 PanelScript.swift    icon di bilah navigasi + panel popover (JS/CSS), dirender dari state native
 AppDelegate.swift    menu, badge, hotkey, aksi Tweaks
