@@ -368,6 +368,70 @@ private let tweaksScriptBody = #"""
     return "missing";
   }
 
+  // MARK: balasan AI
+  function composer() { return $('#main footer div[contenteditable="true"]') || $('#main footer [contenteditable="true"]'); }
+  // Pesan terakhir: teks, pengirim, dan apakah dari kita. Bentuk data-id legacy "true_<jid>_<id>"; bentuk baru hex murni.
+  function lastMessages(n) {
+    return $$('#main div[data-id]').slice(-(n || 10)).map(el => {
+      const pre = el.querySelector('[data-pre-plain-text]');
+      const preText = pre ? (pre.getAttribute('data-pre-plain-text') || '') : '';
+      const m = /^\[([^\]]*)\]\s*([^:]*):/.exec(preText);
+      const textEl = el.querySelector('.selectable-text') || pre || el;
+      const parts = (el.getAttribute('data-id') || '').split('_');
+      const legacy = parts.length >= 3 && (parts[0] === 'true' || parts[0] === 'false');
+      const fromMe = (legacy && parts[0] === 'true') || !!el.querySelector('.message-out');
+      return { fromMe, author: m ? m[2].trim() : '', time: m ? m[1] : '', text: (textEl.innerText || '').trim().slice(0, 1200) };
+    });
+  }
+  // Best effort: grup punya penanda khusus di header. Kalau tidak yakin dianggap chat 1:1 (pengaturan "termasuk grup").
+  function isGroupChat() {
+    const h = $('#main header');
+    if (!h) return false;
+    return !!(h.querySelector('[data-testid*="group"], [data-icon*="group"], [data-icon*="default-group"]'));
+  }
+  // Buka chat target kalau perlu, lalu baca thread-nya. Tidak mengirim apa pun.
+  async function prepareReply(chat, n) {
+    if (!chat) return { status: 'no-chat' };
+    const opened = currentChat();
+    if (!opened || opened.title !== chat) {
+      if (openChat(chat) === 'missing') return { status: 'missing' };
+      const t0 = Date.now();
+      while (Date.now() - t0 < 5000) {
+        await new Promise(r => setTimeout(r, 150));
+        const c = currentChat();
+        if (c && c.title === chat) break;
+      }
+      const c = currentChat();
+      if (!c || c.title !== chat) return { status: 'missing' };
+    }
+    const c = composer();
+    return { status: 'ok', chat: currentChat().title, isGroup: isGroupChat(), messages: lastMessages(n),
+             draft: c ? (c.innerText || '').trim() : '' };
+  }
+  // Isi kolom ketik lalu klik tombol kirim WhatsApp. Batal kalau chat berganti atau kolom sudah ada isinya.
+  async function sendReply(chat, text) {
+    const cur = currentChat();
+    if (!cur || cur.title !== chat) return { status: 'wrong-chat' };
+    const c = composer();
+    if (!c) return { status: 'no-composer' };
+    if ((c.innerText || '').trim()) return { status: 'dirty' };
+    c.focus();
+    if (!document.execCommand('insertText', false, text)) {
+      c.textContent = text;
+      c.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+    }
+    await new Promise(r => setTimeout(r, 150));
+    const btn = $('#main footer [data-testid="send"]') || $('#main footer span[data-icon="send"]') || $('#main footer [aria-label*="Send"], #main footer [aria-label*="Kirim"]');
+    if (!btn) return { status: 'no-send-button' };
+    click(btn);
+    const t0 = Date.now();
+    while (Date.now() - t0 < 2000) {
+      await new Promise(r => setTimeout(r, 100));
+      if (((c.innerText || '') + (c.textContent || '')).trim() === '') return { status: 'sent' };
+    }
+    return { status: 'not-cleared' };
+  }
+
   function jumpTo(id, title) {
     return new Promise(resolve => {
       const t0 = Date.now();
@@ -432,6 +496,8 @@ private let tweaksScriptBody = #"""
     capture: safe(capture, null),
     currentChat: safe(currentChat, null),
     openChat: safe(openChat, "missing"),
+    prepareReply: (chat, n) => prepareReply(chat, n).catch(() => ({ status: "error" })),
+    sendReply: (chat, text) => sendReply(chat, text).catch(() => ({ status: "error" })),
     jumpTo: (id, title) => jumpTo(id, title).catch(() => false),
     toast: safe(toast, undefined),
     debug: safe(debug, null),

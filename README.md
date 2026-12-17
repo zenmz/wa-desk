@@ -53,6 +53,8 @@ footprint WebContent akun yang tampil terlihat di panel WA Desk dan di menu Twea
 - **Senyap**: senyap sekarang (30 menit, 1 jam, 2 jam, sampai dimatikan) dan jadwal senyap dengan editor jam.
 - **Hemat RAM**: proses WhatsApp Web yang membengkak dimulai ulang otomatis saat kamu tidak sedang melihatnya.
 - **Bersihkan Cache**: buang cache WhatsApp Web yang menumpuk di disk (bisa lebih dari 1 GB) tanpa logout.
+- **Jawab otomatis AI** (menu AI, mati secara default): balasan disusun dari knowledge base akun dan dikirim
+  otomatis kalau chat tidak kamu jawab selama 1 menit. Model apa pun lewat endpoint OpenAI-compatible.
 - Sembunyikan banner "Download WhatsApp for Mac", hotkey global tampil/sembunyi, selalu di atas, CSS kustom.
 
 ## Instalasi
@@ -128,12 +130,51 @@ Senyap menahan banner notifikasi dan memblokir suara notifikasi yang diputar Wha
 (voice note/video yang kamu klik tetap bersuara); badge Dock tetap berjalan. Senyap sementara tersimpan dan
 tetap berlaku setelah app di-restart.
 
+## AI (menu AI)
+
+Fitur opsional, **mati secara default**. Semua model dipakai lewat API OpenAI-compatible, jadi OpenAI,
+OpenRouter, Ollama (`http://localhost:11434/v1`), LM Studio, dsb. bisa dipakai tanpa perubahan kode.
+
+| Langkah | Menu | Isi |
+|---|---|---|
+| 1 | AI → Pengaturan AI… | base URL, API key (disimpan di Keychain), model (tombol **Muat Model** mengambil daftar dari `GET /models`), jeda, batas per jam, instruksi tambahan. **Uji Koneksi** mengirim satu pesan pendek ke model |
+| 2 | AI → Knowledge Base Akun Ini… | deskripsi bebas + dokumen (txt/md/csv/json/pdf/doc/docx/rtf/html) + gambar (png/jpg/heic/…) → **Buat KB dengan AI** menyusun satu dokumen markdown. Dokumen ikut disalin ke `~/Library/Application Support/wa-desk/ai/<akun>/sources/` supaya bisa dibuat ulang; hasilnya bisa diedit langsung |
+| 3 | AI → Jawab Otomatis (⌘J) | dialog peringatan, lalu aktif. Balasan terkirim otomatis setelah jeda (default 60 detik) |
+
+Saat menjawab, **seluruh KB dimasukkan ke prompt** — tidak ada retrieval, embedding, atau ringkasan di jalur balasan.
+Gambar hanya dipakai saat membuat KB (butuh model yang mendukung input gambar).
+
+Balasan otomatis berjalan begini: pesan masuk (lewat shim Notification halaman) masuk antrean per chat; setelah jeda,
+WA Desk membuka chat itu, membaca 12 pesan terakhir, dan **batal** kalau pesan terakhir sudah dari kita (misalnya kamu
+membalas dari HP), kalau kolom ketik sudah ada isinya (kamu sedang mengetik), atau kalau itu grup dan "Termasuk grup"
+tidak dicentang. Kalau lanjut, model menyusun jawaban dari KB lalu WA Desk mengisi kolom ketik dan mengklik tombol kirim
+WhatsApp, kemudian memastikan kolom kembali kosong. Pengaman lain: maksimal 20 balasan per jam (bisa diubah) dan chat yang
+sedang kamu lihat ditunda dulu (maksimal 5 kali) supaya kamu sempat menjawab sendiri.
+
+Semua balasan yang benar-benar terkirim dicatat di `~/Library/Application Support/wa-desk/ai/replies.log`
+(AI → Buka Log Balasan). Isi percakapan tidak ditulis ke disk.
+
+Uji koneksi dari terminal (tanpa membuka app), termasuk membuat KB dari file:
+
+```sh
+WA_AI_BASE=https://api.openai.com/v1 WA_AI_KEY=sk-… WA_AI_MODEL=gpt-4o-mini \
+WA_AI_DESC="Kafe Melati, kopi susu 18rb, buka 08.00–21.00" \
+WA_AI_FILES=$HOME/Documents/menu.pdf:$HOME/Documents/papan-harga.png \
+  "WA Desk.app/Contents/MacOS/wa-desk" --ai-test
+```
+
+Variabel `WA_AI_*` hanya dipakai `--ai-test`; app normal membaca Pengaturan AI. Server lokal tanpa kunci API cukup
+`WA_AI_BASE=http://127.0.0.1:11434/v1`.
+
 ## Privasi & keamanan
 
 - Tidak ada server perantara, telemetri, atau akun tambahan. Lalu lintas langsung ke WhatsApp seperti
   membuka web.whatsapp.com di Safari.
-- Tweaks hanya menyuntik CSS, membaca DOM, dan mengirim klik sintetis setara klik pengguna. Tidak ada
-  otomasi kirim pesan atau akses ke protokol WhatsApp.
+- Tweaks hanya menyuntik CSS, membaca DOM, dan mengirim klik sintetis setara klik pengguna. Tidak ada akses ke
+  protokol WhatsApp. Otomasi kirim pesan hanya ada di fitur AI dan hanya kalau kamu menyalakannya.
+- AI: dengan model lokal (Ollama/LM Studio) tidak ada data yang keluar dari Mac. Dengan provider cloud, isi chat
+  yang dibalas dan knowledge base dikirim ke provider itu. Kunci API disimpan di Keychain, bukan di UserDefaults,
+  dan tidak pernah dimasukkan ke halaman WhatsApp (skrip halaman tidak bisa membacanya).
 - Bookmark dan tag disimpan sebagai JSON lokal per akun; tidak disinkronkan ke mana pun.
 - App ditandatangani di Mac sendiri oleh `build.sh`. Tanpa sertifikat, tanda tangannya ad-hoc: setiap upgrade
   adalah identitas baru bagi macOS, jadi izin kamera/mikrofon dan dialog Keychain "WA Desk WebCrypto Master Key"
@@ -151,6 +192,14 @@ tetap berlaku setelah app di-restart.
 - Hemat RAM memuat ulang WhatsApp Web selama beberapa detik. Pesan yang masuk dalam jeda itu tetap tersinkron dan badge
   ikut, tapi banner notifikasinya bisa tidak muncul. Footprint dibaca lewat SPI WebKit `_webProcessIdentifier`; kalau
   versi macOS mendatang menghapusnya, Hemat RAM berhenti diam-diam (tidak pernah memuat ulang).
+- **Jawab otomatis mengirim pesan tanpa ditinjau**, dan WhatsApp menyatakan pesan otomatis dari akun pribadi
+  melanggar ketentuannya: akun bisa dibatasi atau diblokir. Risikonya di tangan pemilik akun; fitur ini mati
+  secara default dan menampilkan peringatan sebelum dinyalakan. Untuk balasan otomatis pelanggan, jalur resminya
+  WhatsApp Business app atau WhatsApp Business Platform.
+- KB dimasukkan utuh ke prompt; model dengan konteks kecil bisa memotong KB di 60.000 karakter pertama.
+  Membuat KB dari gambar butuh model vision; kalau provider menolak, galatnya tampil di window KB.
+- Selector DOM untuk membaca thread dan menekan tombol kirim bisa berubah kalau WhatsApp Web berubah. Kalau
+  balasan berhenti terkirim, jalankan AI → Uji Koneksi (memastikan model) lalu lihat log balasan.
 - Hotkey ⌥⌘W menimpa shortcut "Close All" app lain selama WA Desk berjalan; ganti konstanta di
   `GlobalHotkey` (`Tweaks.swift`) kalau mengganggu.
 - WhatsApp Web bisa mengubah struktur halamannya sewaktu-waktu. Fitur inti tidak terpengaruh; Tweaks
@@ -177,6 +226,9 @@ Helpers.swift        fungsi murni (semua dites --selftest)
 Selftest.swift       selftest: helper, store JSON, sintaks + API skrip inject (JavaScriptCore)
 Accounts.swift       daftar akun di UserDefaults
 Account.swift        satu akun: WKWebView + store + state, navigasi, download, notifikasi, jembatan tweak(), Hemat RAM
+AI.swift             pengaturan AI + Keychain, klien OpenAI-compatible, knowledge base (susun, pecah, prompt), --ai-test
+AutoReply.swift      antrean & pengaman jawab otomatis, catatan balasan terkirim
+AIWindows.swift      window Pengaturan AI dan Knowledge Base
 MainWindow.swift     satu window untuk semua akun (webView ditumpuk, satu tampil)
 PanelScript.swift    icon di bilah navigasi + panel popover (JS/CSS), dirender dari state native
 AppDelegate.swift    menu, badge, hotkey, aksi Tweaks

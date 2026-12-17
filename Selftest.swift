@@ -148,7 +148,7 @@ func selftest() -> Int32 {
         ("toggleBanner", .toggleBanner), ("bookmark", .bookmark), ("showBookmarks", .showBookmarks), ("newTag", .newTag),
         ("muteOff", .muteOff), ("toggleDND", .toggleDND), ("editDND", .editDND), ("toggleOnTop", .toggleOnTop),
         ("reloadCSS", .reloadCSS), ("debug", .debug), ("testSound", .testSound), ("toggleMemory", .toggleMemory),
-        ("clearCache", .clearCache)]
+        ("clearCache", .clearCache), ("toggleAIAuto", .toggleAIAuto), ("openAIKB", .openAIKB)]
     for (name, expected) in noArg { check(panelAction(from: ["action": name]) == expected, "panelAction \(name)") }
     check(panelAction(from: ["action": "renameAccount", "id": uid]) == .renameAccount(uid), "panelAction rename")
     check(panelAction(from: ["action": "setSound", "value": "none"]) == .setSound("none"), "panelAction setSound")
@@ -170,6 +170,26 @@ func selftest() -> Int32 {
     check(!shouldReclaimMemory(footprintMB: 1100, thresholdMB: 1024, unseenFor: idle, loadedFor: cool - 1, busy: false), "reclaim cooldown")
     check(!shouldReclaimMemory(footprintMB: 1100, thresholdMB: 1024, unseenFor: idle, loadedFor: cool, busy: true), "reclaim saat call/memuat")
     check(!shouldReclaimMemory(footprintMB: 1100, thresholdMB: 0, unseenFor: idle, loadedFor: cool, busy: false), "reclaim ambang 0")
+    // AI: helper murni (tanpa jaringan)
+    check(aiEndpoint("https://api.openai.com/v1", "chat/completions")?.absoluteString == "https://api.openai.com/v1/chat/completions", "aiEndpoint")
+    check(aiEndpoint("http://localhost:11434/v1/", "models")?.path == "/v1/models", "aiEndpoint slash akhir")
+    check(aiEndpoint("ftp://x", "models") == nil && aiEndpoint("   ", "models") == nil, "aiEndpoint tidak valid")
+    check(aiParseReply(Data(#"{"choices":[{"message":{"content":"halo"},"finish_reason":"stop"}]}"#.utf8)).0 == "halo", "aiParseReply")
+    check(aiParseReply(Data(#"{"error":{"message":"kunci salah"}}"#.utf8)).1 == "kunci salah", "aiParseReply error provider")
+    check(aiParseReply(Data(#"{"choices":[]}"#.utf8)).1 != nil, "aiParseReply kosong")
+    check(aiParseReply(Data(#"{"choices":[{"message":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}]}"#.utf8)).0 == "ab", "aiParseReply bagian")
+    check(aiParseModels(Data(#"{"data":[{"id":"b"},{"id":"a"}]}"#.utf8)) == ["a", "b"], "aiParseModels")
+    check(aiChunk(String(repeating: "a", count: 25), max: 10).count == 3, "aiChunk potong")
+    check(aiChunk("satu\ndua", max: 100) == ["satu\ndua"], "aiChunk utuh")
+    check(aiChatBody(model: "m", messages: [["role": "user", "content": "x"]]).isEmpty == false, "aiChatBody JSON")
+    check(autoReplyDue(now: Date(timeIntervalSince1970: 100), since: Date(timeIntervalSince1970: 40), delay: 60), "autoReplyDue tepat batas")
+    check(!autoReplyDue(now: Date(timeIntervalSince1970: 99), since: Date(timeIntervalSince1970: 40), delay: 60), "autoReplyDue belum")
+    check(shouldAutoReply(lastFromMe: false, isGroup: false, allowGroups: false, composerBusy: false), "autoReply 1:1")
+    check(!shouldAutoReply(lastFromMe: true, isGroup: false, allowGroups: true, composerBusy: false), "autoReply sudah dijawab")
+    check(!shouldAutoReply(lastFromMe: false, isGroup: true, allowGroups: false, composerBusy: false), "autoReply grup dilewati")
+    check(shouldAutoReply(lastFromMe: false, isGroup: true, allowGroups: true, composerBusy: false), "autoReply grup diizinkan")
+    check(!shouldAutoReply(lastFromMe: false, isGroup: false, allowGroups: true, composerBusy: true), "autoReply kolom ketik terisi")
+    check(AIKnowledge.clean("```md\n# A\n```") == "# A", "clean pagar kode")
     if failed.isEmpty { print("selftest OK"); return 0 }
     for f in failed { FileHandle.standardError.write(Data("FAIL: \(f)\n".utf8)) }
     return 1

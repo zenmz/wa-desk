@@ -133,6 +133,7 @@ enum PanelAction: Equatable {
     case open, switchAccount(String), newAccount, renameAccount(String), removeAccount
     case toggleBlur, toggleBanner, bookmark, showBookmarks, toggleTag(String), newTag, setFilter(String)
     case mute(Int), muteOff, toggleDND, editDND, toggleOnTop, reloadCSS, debug, toggleMemory, clearCache
+    case toggleAIAuto, openAIKB
     case setSound(String), testSound
 }
 
@@ -169,6 +170,8 @@ func panelAction(from d: [String: Any]) -> PanelAction? {
     case "debug": return .debug
     case "toggleMemory": return .toggleMemory
     case "clearCache": return .clearCache
+    case "toggleAIAuto": return .toggleAIAuto
+    case "openAIKB": return .openAIKB
     case "setSound":
         guard let v = d["value"] as? String, notifySoundOptions.contains(v) else { return nil }
         return .setSound(v)

@@ -11,6 +11,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private let tweaksMenu = NSMenu(title: "Tweaks")
     /// Dibangun ulang tiap dibuka: satu item per akun ⌘1–⌘9 dengan unread, centang akun aktif.
     private let accountsMenu = NSMenu(title: "Akun")
+    /// Menu AI: dibangun ulang tiap dibuka supaya centang "Jawab Otomatis" dan nama model selalu segar.
+    private let aiMenu = NSMenu(title: "AI")
+    private var aiSettingsWindow: AISettingsWindow?
+    private var aiKBWindow: KnowledgeBaseWindow?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
@@ -20,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self?.pushSilence()
             self?.accounts.forEach { $0.reclaimMemoryIfIdle() }
         }
+        // Jawab otomatis: cek antrean tiap 5 detik (jeda default 60 detik).
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in AutoReplyEngine.shared.tick() }
         // WKWebView menelan ⌃Tab/⌃⇧Tab sebelum sampai ke menu; tangkap lebih dulu di tingkat app.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -125,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             "sound": TweakSettings.notifySound,
             "customSound": customSoundFileName() ?? "",
             "memory": ["on": TweakSettings.memoryReload, "mb": account.webContentFootprintMB ?? 0, "limit": TweakSettings.memoryReloadMB],
+            "ai": ["on": AIConfig.autoReply],
         ]
     }
 
@@ -162,6 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case .debug: debugSelectors()
         case .toggleMemory: toggleMemoryReload()
         case .clearCache: clearCache()
+        case .toggleAIAuto: toggleAIReply()
+        case .openAIKB: showAIKnowledge()
         }
         pushPanelState()
     }
@@ -217,6 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         if menu === accountsMenu { rebuildAccountsMenu(); return }
+        if menu === aiMenu { rebuildAIMenu(); return }
         guard menu === tweaksMenu else { return }
         menu.removeAllItems()
         func item(_ title: String, _ action: Selector, _ key: String = "",
@@ -329,6 +339,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.addItem(item("Bersihkan Cache…", #selector(clearCache)))
         menu.addItem(item("Muat Ulang CSS Kustom", #selector(reloadCustomCSS)))
         menu.addItem(item("Debug Selector", #selector(debugSelectors)))
+    }
+
+    private func rebuildAIMenu() {
+        aiMenu.removeAllItems()
+        func item(_ title: String, _ action: Selector, _ key: String = "", on: Bool = false) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = .command
+            i.state = on ? .on : .off
+            return i
+        }
+        let delay = AIConfig.delaySeconds
+        aiMenu.addItem(item(AIConfig.autoReply ? "Jawab Otomatis ● (\(delay) detik)" : "Jawab Otomatis (\(delay) detik)",
+                            #selector(toggleAIReply), "j", on: AIConfig.autoReply))
+        aiMenu.addItem(.separator())
+        aiMenu.addItem(item("Pengaturan AI…", #selector(showAISettings), ","))
+        aiMenu.addItem(item("Knowledge Base Akun Ini…", #selector(showAIKnowledge), "k"))
+        aiMenu.addItem(item("Uji Koneksi AI", #selector(testAIConnection)))
+        aiMenu.addItem(.separator())
+        let model = AIConfig.model.isEmpty ? "(model belum dipilih)" : AIConfig.model
+        let info = NSMenuItem(title: "\(model) · \(AIConfig.baseURL)", action: nil, keyEquivalent: "")
+        info.isEnabled = false
+        aiMenu.addItem(info)
+        aiMenu.addItem(item("Buka Log Balasan", #selector(openAIReplyLog)))
+    }
+
+    // MARK: AI
+
+    /// Pesan masuk (dari shim Notification halaman) → antrean jawab otomatis.
+    func noteIncoming(account: Account, chat: String) {
+        AutoReplyEngine.shared.noteIncoming(accountID: account.id, chat: chat)
+    }
+
+    @objc func toggleAIReply() {
+        if !AIConfig.autoReply {
+            guard AIConfig.isConfigured else {
+                let alert = NSAlert()
+                alert.messageText = "Atur AI dulu"
+                alert.informativeText = "Isi base URL dan pilih model di AI → Pengaturan AI, lalu buat knowledge base akun di AI → Knowledge Base."
+                alert.runModal()
+                showAISettings()
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "Nyalakan jawab otomatis?"
+            alert.informativeText = "WA Desk akan mengirim balasan sendiri untuk chat yang tidak kamu jawab selama \(AIConfig.delaySeconds) detik "
+                + "(1:1" + (AIConfig.includeGroups ? ", termasuk grup" : ", grup dilewati") + "). "
+                + "Jawaban disusun dari knowledge base akun. Pesan otomatis dari akun pribadi melanggar aturan WhatsApp dan bisa membuat akun dibatasi."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Nyalakan")
+            alert.addButton(withTitle: "Batal")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        AIConfig.autoReply.toggle()
+        if !AIConfig.autoReply { AutoReplyEngine.shared.clear() }
+        pushPanelState()
+    }
+
+    @objc func showAISettings() {
+        if aiSettingsWindow == nil { aiSettingsWindow = AISettingsWindow() }
+        NSApp.activate()
+        aiSettingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func showAIKnowledge() {
+        guard let account = current else { return }
+        aiKBWindow?.close()
+        aiKBWindow = KnowledgeBaseWindow(account: account)
+        NSApp.activate()
+        aiKBWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func testAIConnection() {
+        let c = AIClient()
+        Task {
+            let outcome: (title: String, body: String)
+            do {
+                let models = try await c.models()
+                let pick = AIConfig.model.isEmpty ? (models.first ?? "") : AIConfig.model
+                var client = c
+                client.model = pick
+                let t0 = Date()
+                let reply = try await client.chat([["role": "user", "content": "Balas hanya dengan kata: OK"]], maxTokens: 10)
+                outcome = ("AI OK", "\(models.count) model tersedia. \(pick) menjawab dalam "
+                    + String(format: "%.1f", Date().timeIntervalSince(t0)) + " detik: \(reply.prefix(120))")
+            } catch {
+                outcome = ("AI gagal", "\(error.localizedDescription)\n\nPeriksa base URL, kunci API, dan model di Pengaturan AI.")
+            }
+            await MainActor.run {
+                let alert = NSAlert()
+                alert.messageText = outcome.title
+                alert.informativeText = outcome.body
+                _ = alert.runModal()
+            }
+        }
+    }
+
+    @objc func openAIReplyLog() {
+        let url = AutoReplyEngine.logURL()
+        if !FileManager.default.fileExists(atPath: url.path) { try? "".write(to: url, atomically: true, encoding: .utf8) }
+        NSWorkspace.shared.open(url)
     }
 
     private func rebuildAccountsMenu() {
@@ -820,6 +930,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let tweaksHolder = NSMenuItem()
         tweaksHolder.submenu = tweaksMenu
         main.addItem(tweaksHolder)
+        aiMenu.delegate = self
+        aiMenu.autoenablesItems = false
+        let aiHolder = NSMenuItem()
+        aiHolder.submenu = aiMenu
+        main.addItem(aiHolder)
         // Menu Window: Minimize dan Selalu di Atas; tab native dimatikan (tabbingMode = .disallowed).
         NSApp.windowsMenu = menu("Window", [
             item("Minimize", #selector(NSWindow.miniaturize(_:)), "m"),

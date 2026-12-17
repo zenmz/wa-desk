@@ -276,6 +276,8 @@ extension Account: WKScriptMessageHandler {
             return
         }
         guard let nid = body["id"] as? String, Int(nid) != nil else { return }
+        // Jawab otomatis: setiap pesan masuk lewat shim Notification, termasuk saat app aktif atau chat sedang dibuka.
+        delegate?.noteIncoming(account: self, chat: body["title"] as? String ?? "")
         guard shouldNotify(appActive: NSApp.isActive, windowKey: isBeingViewed) else { return }
         // Jadwal senyap / senyap sementara hanya menahan banner; badge Dock tetap diperbarui lewat judul halaman.
         guard !dndActive(minutesNow: minutesOfDay(Date()), start: TweakSettings.dndStart,

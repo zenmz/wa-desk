@@ -160,7 +160,7 @@ let panelScript = #"""
       '<label class="wd-row wd-tag"><input type="checkbox" data-act="toggleTag" data-tag="' + esc(t.name) + '"' + (t.checked ? " checked" : "") + (s.hasOpenChat ? "" : " disabled") + '><span class="wd-swatch" style="background:' + safeColor(t.color) + '"></span>' + esc(t.name) + "</label>").join("");
     const chips = ['<button class="wd-chip' + (s.filter ? "" : " on") + '" data-act="setFilter" data-color="">Semua</button>']
       .concat((s.tags || []).map(t => '<button class="wd-chip' + (s.filter === t.color ? " on" : "") + '" data-act="setFilter" data-color="' + safeColor(t.color) + '" style="--c:' + safeColor(t.color) + '">' + esc(t.name) + "</button>")).join("");
-    const mute = s.mute || {}, dnd = s.dnd || {}, mem = s.memory || {};
+    const mute = s.mute || {}, dnd = s.dnd || {}, mem = s.memory || {}, ai = s.ai || {};
     const muteStatus = mute.active ? '<span class="wd-on">● ' + esc(mute.label) + "</span>" : (dnd.active ? '<span class="wd-on">● jadwal</span>' : "");
     p.innerHTML =
       '<div class="wd-h">WA Desk <span class="wd-muted">' + esc(s.version) + "</span></div>" +
@@ -186,6 +186,8 @@ let panelScript = #"""
       '<button class="wd-chip" data-act="testSound">▶ Tes</button></div>' +
       toggleHTML('Selalu di atas <span class="wd-kbd">⌥⌘T</span>', "toggleOnTop", s.onTop) +
       toggleHTML('Hemat RAM saat idle' + (mem.mb ? ' <span class="wd-muted">' + esc(mem.mb) + "/" + esc(mem.limit) + " MB</span>" : ""), "toggleMemory", mem.on) +
+      toggleHTML('Jawab otomatis AI', "toggleAIAuto", ai.on) +
+      '<div class="wd-row wd-link" data-act="openAIKB">Knowledge base AI…</div>' +
       '<div class="wd-row wd-link" data-act="clearCache">Bersihkan cache…</div>' +
       '<div class="wd-row wd-link" data-act="reloadCSS">Muat ulang CSS kustom</div>' +
       '<div class="wd-row wd-link" data-act="debug">Debug selector</div>';
